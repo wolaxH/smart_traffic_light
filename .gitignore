@@ -1,0 +1,26 @@
+# Secrets: WiFi credentials (pico/Final/.env). Commit .env.example instead.
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Editors / OS
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Claude Code per-user settings
+.claude/settings.local.json
+
+# Packaged snapshots of the project
+*.zip

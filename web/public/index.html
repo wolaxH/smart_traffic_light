@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Smart Traffic – Adaptive Intersection</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="scene"></div>
+
+  <div id="banner" class="hidden"></div>
+
+  <div id="hud">
+    <div class="hud-row"><span class="tag">A</span> N–S <span class="lamp" id="hud-A"></span></div>
+    <div class="hud-row"><span class="tag">B</span> E–W <span class="lamp" id="hud-B"></span></div>
+    <div class="hud-state" id="hud-state">—</div>
+  </div>
+
+  <aside id="panel">
+    <h1>Smart Traffic</h1>
+
+    <section>
+      <h2>Controller</h2>
+      <div class="row">
+        <span id="conn" class="pill off">offline</span>
+        <span id="rtt" class="muted"></span>
+      </div>
+      <div class="row">
+        <input id="target" placeholder="local or Pico IP, e.g. 192.168.1.50" spellcheck="false">
+        <button id="target-set">Connect</button>
+      </div>
+      <div class="muted small" id="target-now"></div>
+    </section>
+
+    <section>
+      <h2>Switching time</h2>
+      <div class="bar">
+        <div class="bar-fill" id="bar-keep"></div>
+        <div class="bar-mark min" id="bar-min" title="T_keepMin"></div>
+        <div class="bar-mark sw" id="bar-sw" title="T_sw"></div>
+      </div>
+      <div class="bar-legend"><span>0</span><span id="bar-max-label">T_keepMax</span></div>
+      <div class="grid2">
+        <div><b>T_keep</b><span id="v-tkeep">–</span></div>
+        <div><b>T_sw</b><span id="v-tsw">–</span></div>
+        <div><b>f</b><span id="v-f">–</span></div>
+        <div><b>w_c</b><span id="v-wc">–</span></div>
+        <div><b>w_t</b><span id="v-wt">–</span></div>
+        <div><b>p_t</b><span id="v-pt">–</span></div>
+      </div>
+      <canvas id="chart" width="560" height="150"></canvas>
+      <div class="legend"><i class="l-sw"></i>T_sw <i class="l-keep"></i>T_keep</div>
+    </section>
+
+    <section>
+      <h2>Pedestrian buttons</h2>
+      <div class="peds">
+        <button data-cw="N">North crossing<small>crosses A</small></button>
+        <button data-cw="S">South crossing<small>crosses A</small></button>
+        <button data-cw="E">East crossing<small>crosses B</small></button>
+        <button data-cw="W">West crossing<small>crosses B</small></button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Traffic</h2>
+      <label>Phase A (N–S) cars/min <output id="o-rateA"></output>
+        <input type="range" id="rateA" min="0" max="40" step="1" value="10"></label>
+      <label>Phase B (E–W) cars/min <output id="o-rateB"></output>
+        <input type="range" id="rateB" min="0" max="40" step="1" value="10"></label>
+      <label>Pedestrians/min <output id="o-rateP"></output>
+        <input type="range" id="rateP" min="0" max="20" step="1" value="3"></label>
+      <label>Right turns % <output id="o-turn"></output>
+        <input type="range" id="turn" min="0" max="100" step="5" value="25"></label>
+      <div class="row presets">
+        <button data-preset="empty">Empty</button>
+        <button data-preset="balanced">Balanced</button>
+        <button data-preset="rushA">Rush N–S</button>
+        <button data-preset="rushB">Rush E–W</button>
+      </div>
+      <div class="grid2 small">
+        <div><b>Sim waiting A</b><span id="q-simA">0</span></div>
+        <div><b>Pico queue A</b><span id="q-picoA">–</span></div>
+        <div><b>Sim waiting B</b><span id="q-simB">0</span></div>
+        <div><b>Pico queue B</b><span id="q-picoB">–</span></div>
+      </div>
+      <button id="reset" class="wide">Reset simulation + controller</button>
+    </section>
+
+    <section>
+      <details id="tuning">
+        <summary>Tuning parameters (F)</summary>
+        <p class="muted small">T_sw = T_DEFAULT + K_F·f − K_WC·w_c − K_WT·w_t − K_PT·p_t, clamped to [T_KEEP_MIN, T_KEEP_MAX]</p>
+        <div id="params" class="params"></div>
+        <button id="params-apply" class="wide">Apply</button>
+      </details>
+    </section>
+
+    <section>
+      <h2>Event log</h2>
+      <ol id="log"></ol>
+    </section>
+  </aside>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

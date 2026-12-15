@@ -1,0 +1,15 @@
+{
+  "name": "smart-traffic-web",
+  "version": "1.0.0",
+  "description": "3D traffic intersection simulation that talks to a Raspberry Pi Pico 2 W signal controller",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/headless.mjs 60",
+    "controller": "cd ../pico/Final && python main.py"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  }
+}
