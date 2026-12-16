@@ -5,6 +5,10 @@
 #   T_keep = time the current green has lasted.
 #   T_sw   = F(f, w_t, w_c, p_t), clamped to [T_KEEP_MIN, T_KEEP_MAX].
 #   When T_keep >= T_sw: green -> yellow -> all red -> other phase green.
+#   CLEAR_QUEUE: the green also waits until the cars that stopped at red for
+#   it have crossed (never past T_KEEP_MAX). Without it, heavy traffic on both
+#   roads keeps cutting greens to T_KEEP_MIN before the queue clears, and the
+#   time lost at every switch makes the queues grow without bound.
 
 import time
 
@@ -25,6 +29,7 @@ DEFAULT_PARAMS = {
     "K_PT": 0.6,          # s per s since 1st pedestrian press  -> shortens green
     "FLOW_WINDOW": 30.0,  # s   sliding window used to measure f
     "UPDATE_HZ": 10.0,    # fixed-frequency recalculation
+    "CLEAR_QUEUE": 1.0,   # 1 = hold green until its waiting queue is served; 0 = off
 }
 
 OTHER = {"A": "B", "B": "A"}
@@ -154,7 +159,9 @@ class Controller:
         in_stage = t - self.stage_start
         if self.stage == "GREEN":
             self.t_sw = self.compute_t_sw(t)
-            if in_stage >= self.t_sw:
+            served = not P["CLEAR_QUEUE"] or self.queue[self.green] == 0 \
+                or in_stage >= P["T_KEEP_MAX"]
+            if in_stage >= self.t_sw and served:
                 self.p_start[self.green] = None   # waiting pedestrians get to cross
                 self._set_stage("YELLOW", t)
         elif self.stage == "YELLOW":

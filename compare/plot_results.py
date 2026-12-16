@@ -3,7 +3,7 @@
 
 Needs matplotlib, e.g.:
   uv run --with matplotlib python compare/plot_results.py
-Writes fig1..fig4 PNGs next to results.json.
+Writes fig1..fig5 PNGs next to results.json.
 """
 
 import json
@@ -20,14 +20,16 @@ from matplotlib.ticker import FixedLocator, NullLocator  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "results")
 
-# Reference palette (dataviz skill), light mode; validated as a pair.
-FIXED = "#257de0"     # categorical slot 1: fixed-time
-ADAPT = "#f47230"     # categorical slot 2: adaptive
+# Reference palette (dataviz skill), light mode, categorical slots 1-3 in order;
+# validated all-pairs. Slots 2 and 3 are below 3:1 on white, so every chart
+# carries direct labels (and summary.md is the table view).
+COLOR = {"fixed": "#257de0", "adaptive": "#f47230", "original": "#00b894"}
 INK = "#191919"
 INK2 = "#666666"
 GRID = "#e7e7e7"
 AXIS = "#c2c2c2"
 SURFACE = "#ffffff"
+NAME = {}   # filled from results.json meta
 
 logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
 plt.rcParams.update({
@@ -49,9 +51,6 @@ plt.rcParams.update({
     "grid.linestyle": "-",
 })
 
-LBL_FIXED = "固定 20 秒"
-LBL_ADAPT = "自適應（本專題）"
-
 
 def style(ax, grid_axis="y"):
     for s in ("top", "right"):
@@ -67,15 +66,20 @@ def titles(fig, title, subtitle):
     fig.text(0.02, 1 - 0.47 / h, subtitle, fontsize=9.5, color=INK2, va="top")
 
 
-def legend(fig, handles, x):
-    fig.legend(handles, [LBL_FIXED, LBL_ADAPT], loc="upper left",
+def legend(fig, keys, x, kind="dot"):
+    if kind == "dot":
+        h = [plt.Line2D([], [], marker="o", ls="", ms=9, color=COLOR[k]) for k in keys]
+    elif kind == "line":
+        h = [plt.Line2D([], [], color=COLOR[k], lw=2) for k in keys]
+    else:
+        h = [plt.Rectangle((0, 0), 1, 1, color=COLOR[k]) for k in keys]
+    fig.legend(h, [NAME[k] for k in keys], loc="upper left",
                bbox_to_anchor=(x, 1 - 0.72 / fig.get_figheight()),
-               ncol=2, frameon=False, fontsize=9.5)
+               ncol=len(keys), frameon=False, fontsize=9.5)
 
 
 def log_ticks(ax, axis, ticks):
-    loc = FixedLocator(ticks)
-    getattr(ax, axis + "axis").set_major_locator(loc)
+    getattr(ax, axis + "axis").set_major_locator(FixedLocator(ticks))
     getattr(ax, axis + "axis").set_minor_locator(NullLocator())
     getattr(ax, "set_%sticklabels" % axis)([("%g" % t) for t in ticks])
 
@@ -87,29 +91,42 @@ def save(fig, name):
     print("wrote", path)
 
 
+def mean(entry, key, metric):
+    return entry[key][metric]["mean"]
+
+
+def rolling(vals, w):
+    out, s = [], 0.0
+    for i, v in enumerate(vals):
+        s += v
+        if i >= w:
+            s -= vals[i - w]
+        out.append(s / min(i + 1, w))
+    return out
+
+
 # --------------------------------------------------------------- figure 1 --
 def fig_delay(data):
     sc = data["scenarios"]
     n = len(sc)
     fig, ax = plt.subplots(figsize=(9, 5.2))
     fig.subplots_adjust(left=0.24, right=0.88, top=0.8, bottom=0.11)
-    titles(fig, "平均車輛延滯：固定 20 秒 vs 自適應",
+    titles(fig, "平均車輛延滯：%s vs %s" % (NAME["fixed"], NAME["adaptive"]),
            "每輛車從抵達到通過停止線的平均時間（秒/輛，對數刻度）；%d 組亂數種子平均，越低越好"
            % len(data["meta"]["seeds"]))
     for i, s in enumerate(sc):
         y = n - 1 - i
-        f = s["fixed"]["veh_delay_mean"]["mean"]
-        a = s["adaptive"]["veh_delay_mean"]["mean"]
+        f = mean(s, "fixed", "veh_delay_mean")
+        a = mean(s, "adaptive", "veh_delay_mean")
         ax.plot([f, a], [y, y], color=AXIS, lw=2, zorder=1, solid_capstyle="round")
-        ax.plot(f, y, "o", ms=10, color=FIXED, mec=SURFACE, mew=2, zorder=3)
-        ax.plot(a, y, "o", ms=10, color=ADAPT, mec=SURFACE, mew=2, zorder=3)
+        ax.plot(f, y, "o", ms=10, color=COLOR["fixed"], mec=SURFACE, mew=2, zorder=3)
+        ax.plot(a, y, "o", ms=10, color=COLOR["adaptive"], mec=SURFACE, mew=2, zorder=3)
         lo, hi = (a, f) if a < f else (f, a)
         ax.text(lo / 1.13, y, "%.1f" % lo, ha="right", va="center", fontsize=9, color=INK)
         ax.text(hi * 1.13, y, "%.1f" % hi, ha="left", va="center", fontsize=9, color=INK)
-        ch = 100 * (a - f) / f
-        ax.text(1.02, y, "%+.0f%%" % ch, transform=ax.get_yaxis_transform(), ha="left",
-                va="center", fontsize=10, fontweight="bold", color=INK)
-    ax.text(1.02, n - 0.35, "自適應\n相對變化", transform=ax.get_yaxis_transform(),
+        ax.text(1.02, y, "%+.0f%%" % (100 * (a - f) / f), transform=ax.get_yaxis_transform(),
+                ha="left", va="center", fontsize=10, fontweight="bold", color=INK)
+    ax.text(1.02, n - 0.35, "改良版\n相對變化", transform=ax.get_yaxis_transform(),
             ha="left", va="bottom", fontsize=8.5, color=INK2)
     ax.set_yticks(range(n))
     ax.set_yticklabels(["%s\n%s 輛/分" % (s["name"], s["demand"]) for s in reversed(sc)],
@@ -121,61 +138,58 @@ def fig_delay(data):
     ax.set_xlabel("平均延滯（秒/輛）")
     style(ax, "x")
     ax.spines["left"].set_visible(False)
-    h = [plt.Line2D([], [], marker="o", ls="", ms=9, color=c) for c in (FIXED, ADAPT)]
-    legend(fig, h, 0.235)
+    legend(fig, ["fixed", "adaptive"], 0.235)
     save(fig, "fig1_vehicle_delay.png")
 
 
 # --------------------------------------------------------------- figure 2 --
+def last_same(x, y):
+    """Highest demand up to which original and improved differ by under 2%."""
+    last = x[0]
+    for xi, o, a in zip(x, y["original"], y["adaptive"]):
+        if abs(o - a) > 0.02 * a:
+            break
+        last = xi
+    return last
+
+
 def fig_demand(data):
     d = data["demand_sweep"]
     x = [r["rate"] for r in d]
-    yf = [r["fixed"]["veh_delay_mean"]["mean"] for r in d]
-    ya = [r["adaptive"]["veh_delay_mean"]["mean"] for r in d]
-    ga = [(r["adaptive"]["green_mean_A"]["mean"] + r["adaptive"]["green_mean_B"]["mean"]) / 2
-          for r in d]
+    y = {k: [mean(r, k, "veh_delay_mean") for r in d] for k in ("fixed", "original", "adaptive")}
+    g = {k: [(mean(r, k, "green_mean_A") + mean(r, k, "green_mean_B")) / 2 for r in d]
+         for k in ("original", "adaptive")}
     tmin = data["meta"]["controller_params"]["T_KEEP_MIN"]
+    tmax = data["meta"]["controller_params"]["T_KEEP_MAX"]
     base = data["meta"]["baseline_green"]
 
-    # first pair of measured levels where adaptive goes from better to worse;
-    # the divider is drawn at the interpolated crossing, the label names the pair
-    cross = None
-    for i in range(1, len(x)):
-        d0, d1 = ya[i - 1] - yf[i - 1], ya[i] - yf[i]
-        if d0 < 0 <= d1:
-            cross = x[i - 1] + (x[i] - x[i - 1]) * (-d0) / (d1 - d0)
-            between = (x[i - 1], x[i])
-            break
-
-    fig, (ax, bx) = plt.subplots(2, 1, figsize=(9, 6.6), sharex=True,
-                                 gridspec_kw={"height_ratios": [3, 1.6], "hspace": 0.12})
-    fig.subplots_adjust(left=0.1, right=0.84, top=0.85, bottom=0.09)
-    titles(fig, "車流量增加時：自適應在中低車流較好，兩向都很多時反而變差",
-           "兩向車流相同、行人 %g 人/分；上：平均延滯（對數刻度），下：自適應的平均綠燈長度"
-           % d[0]["peds"])
-    ax.plot(x, yf, "-o", color=FIXED, lw=2, ms=5, mec=SURFACE, mew=1.5)
-    ax.plot(x, ya, "-o", color=ADAPT, lw=2, ms=5, mec=SURFACE, mew=1.5)
-    ax.text(x[-1] + 0.5, yf[-1], "%s\n%.0f 秒" % (LBL_FIXED, yf[-1]), va="center", fontsize=9)
-    ax.text(x[-1] + 0.5, ya[-1], "%s\n%.0f 秒" % (LBL_ADAPT, ya[-1]), va="center", fontsize=9)
+    always = all(a < f for a, f in zip(y["adaptive"], y["fixed"]))
+    title = ("車流量增加時：原版在兩向都很多時崩潰，改良版在每個車流量都優於固定秒數" if always
+             else "車流量增加時：原版在兩向都很多時崩潰，改良版大幅改善")
+    fig, (ax, bx) = plt.subplots(2, 1, figsize=(9, 6.8), sharex=True,
+                                 gridspec_kw={"height_ratios": [3, 1.7], "hspace": 0.12})
+    fig.subplots_adjust(left=0.1, right=0.82, top=0.85, bottom=0.09)
+    titles(fig, title, "兩向車流相同、行人 %g 人/分；上：平均延滯（對數刻度），下：平均綠燈長度；"
+           "車流 %g 以下兩個自適應版本重疊" % (d[0]["peds"], last_same(x, y)))
+    for k in ("fixed", "original", "adaptive"):
+        ax.plot(x, y[k], "-o", color=COLOR[k], lw=2, ms=5, mec=SURFACE, mew=1.5)
+        ax.text(x[-1] + 0.5, y[k][-1], "%s\n%.0f 秒" % (NAME[k], y[k][-1]), va="center",
+                fontsize=9)
     ax.set_yscale("log")
-    log_ticks(ax, "y", [5, 10, 20, 50, 100, 200, 500])
-    ax.set_ylim(5, 600)
+    log_ticks(ax, "y", [5, 10, 20, 50, 100, 200, 500, 1000])
+    ax.set_ylim(5, max(max(v) for v in y.values()) * 1.4)
     ax.set_ylabel("平均延滯（秒/輛）")
     style(ax)
-    if cross:
-        for a_ in (ax, bx):
-            a_.axvline(cross, color=INK2, lw=0.8)
-        ax.text(cross - 0.3, 300, "自適應較好", ha="right", va="center", fontsize=9, color=INK2)
-        ax.text(cross + 0.3, 300, "固定較好", ha="left", va="center", fontsize=9, color=INK2)
-        ax.text(cross, 600, "交叉點在 %g～%g 輛/分 之間" % between, ha="center", va="bottom",
-                fontsize=9, color=INK)
 
-    bx.plot(x, ga, "-o", color=ADAPT, lw=2, ms=5, mec=SURFACE, mew=1.5)
-    bx.hlines(base, x[0] - 1, x[-1], color=FIXED, lw=1.2)
+    for k in ("original", "adaptive"):
+        bx.plot(x, g[k], "-o", color=COLOR[k], lw=2, ms=5, mec=SURFACE, mew=1.5)
+        bx.text(x[-1] + 0.5, g[k][-1], "%s %.0f 秒" % (NAME[k], g[k][-1]), va="center",
+                fontsize=9)
+    bx.hlines(base, x[0] - 1, x[-1], color=COLOR["fixed"], lw=1.2)
+    bx.text(x[0] - 0.8, base + 0.8, "固定 %g 秒" % base, va="bottom", fontsize=8.5)
     bx.hlines(tmin, x[0] - 1, x[-1], color=INK2, lw=0.8)
-    bx.text(x[-1] + 0.5, base, "固定 %g 秒" % base, va="center", fontsize=9)
-    bx.text(x[-1] + 0.5, tmin, "最短綠燈 %g 秒" % tmin, va="center", fontsize=9, color=INK2)
-    bx.set_ylim(0, 25)
+    bx.text(x[0] - 0.8, tmin - 0.8, "最短綠燈 %g 秒" % tmin, va="top", fontsize=8.5, color=INK2)
+    bx.set_ylim(0, tmax + 3)
     bx.set_ylabel("平均綠燈（秒）")
     bx.set_xlabel("每個相位的車流（輛/分）")
     bx.set_xticks(x)
@@ -185,18 +199,9 @@ def fig_demand(data):
 
 
 # --------------------------------------------------------------- figure 3 --
-def rolling(vals, w):
-    out, s = [], 0.0
-    for i, v in enumerate(vals):
-        s += v
-        if i >= w:
-            s -= vals[i - w]
-        out.append(s / min(i + 1, w))
-    return out
-
-
 def fig_shift(data):
     s = next(x for x in data["scenarios"] if x["key"] == "shift")
+    keys = ("fixed", "adaptive")
     fig, axes = plt.subplots(2, 1, figsize=(9, 5.8), sharex=True, gridspec_kw={"hspace": 0.18})
     fig.subplots_adjust(left=0.1, right=0.97, top=0.8, bottom=0.1)
     titles(fig, "尖峰轉移情境：排隊車數隨時間變化",
@@ -206,13 +211,12 @@ def fig_shift(data):
               "B 多（%g/%g）" % (g[1], g[2]) if g[2] > g[1] else
               "平衡（%g/%g）" % (g[1], g[2]) for g in s["segments"]]
     ymax = 0
-    for idx, (ax, phase) in enumerate(zip(axes, ("A", "B"))):
+    for ax, phase in zip(axes, ("A", "B")):
         col = 1 if phase == "A" else 2
-        for key, color in (("fixed", FIXED), ("adaptive", ADAPT)):
-            ser = s["series"][key]
-            t = [r[0] / 60 for r in ser]
+        for k in keys:
+            ser = s["series"][k]
             q = rolling([r[col] for r in ser], 12)
-            ax.plot(t, q, color=color, lw=2)
+            ax.plot([r[0] / 60 for r in ser], q, color=COLOR[k], lw=2)
             ymax = max(ymax, max(q))
         for b in bounds[1:-1]:
             ax.axvline(b, color=AXIS, lw=0.8)
@@ -225,34 +229,61 @@ def fig_shift(data):
                      va="bottom", fontsize=9, color=INK2)
     axes[1].set_xlabel("時間（分鐘）")
     axes[1].set_xlim(0, None)
-    h = [plt.Line2D([], [], color=c, lw=2) for c in (FIXED, ADAPT)]
-    legend(fig, h, 0.09)
+    legend(fig, keys, 0.09, "line")
     save(fig, "fig3_peak_shift_queue.png")
 
 
 # --------------------------------------------------------------- figure 4 --
 def fig_peds(data):
     sc = data["scenarios"]
-    fig, ax = plt.subplots(figsize=(9, 4.6))
+    keys = ("fixed", "original", "adaptive")
+    fig, ax = plt.subplots(figsize=(9, 4.8))
     fig.subplots_adjust(left=0.08, right=0.98, top=0.78, bottom=0.17)
     titles(fig, "行人平均等待時間",
            "行人抵達路口到可以通行（WALK）的平均時間（秒）；%d 組亂數種子平均，越低越好"
            % len(data["meta"]["seeds"]))
-    w = 0.38
+    w = 0.26
+    top = 0
     for i, s in enumerate(sc):
-        for j, (key, color) in enumerate((("fixed", FIXED), ("adaptive", ADAPT))):
-            v = s[key]["ped_wait_mean"]["mean"]
-            x = i + (j - 0.5) * (w + 0.02)
-            ax.bar(x, v, width=w, color=color, edgecolor=SURFACE, linewidth=0)
-            ax.text(x, v + 0.15, "%.1f" % v, ha="center", va="bottom", fontsize=9, color=INK)
+        for j, k in enumerate(keys):
+            v = mean(s, k, "ped_wait_mean")
+            top = max(top, v)
+            x = i + (j - 1) * (w + 0.02)
+            ax.bar(x, v, width=w, color=COLOR[k], linewidth=0)
+            ax.text(x, v + 0.15, "%.1f" % v, ha="center", va="bottom", fontsize=8, color=INK)
     ax.set_xticks(range(len(sc)))
     ax.set_xticklabels([s["name"].replace("（", "\n（") for s in sc], fontsize=9)
     ax.set_ylabel("平均等待（秒）")
-    ax.set_ylim(0, max(s["fixed"]["ped_wait_mean"]["mean"] for s in sc) * 1.2)
+    ax.set_ylim(0, top * 1.2)
     style(ax)
-    h = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (FIXED, ADAPT)]
-    legend(fig, h, 0.07)
+    legend(fig, keys, 0.07, "box")
     save(fig, "fig4_ped_wait.png")
+
+
+# --------------------------------------------------------------- figure 5 --
+def fig_heavy(data):
+    s = next(x for x in data["scenarios"] if x["key"] == "heavy")
+    keys = ("fixed", "original", "adaptive")
+    end = data["meta"]["duration"] / 60
+    fig, ax = plt.subplots(figsize=(9, 4.8))
+    fig.subplots_adjust(left=0.1, right=0.97, top=0.76, bottom=0.12)
+    titles(fig, "雙向繁忙情境（%s 輛/分）：原版的排隊越來越長" % s["demand"],
+           "四個方向排隊車數總和，種子 1，取 1 分鐘移動平均；%g 分鐘後不再有新車，畫到排隊清空為止"
+           % end)
+    for k in keys:
+        ser = s["series"][k]
+        ax.plot([r[0] / 60 for r in ser], rolling([r[1] + r[2] for r in ser], 12),
+                color=COLOR[k], lw=2)
+    ax.axvline(end, color=AXIS, lw=0.8)
+    ax.text(end + 0.8, ax.get_ylim()[1] * 0.97, "停止產生車輛", va="top", fontsize=9,
+            color=INK2)
+    ax.set_xlabel("時間（分鐘）")
+    ax.set_ylabel("排隊車數（輛）")
+    ax.set_xlim(0, None)
+    ax.set_ylim(0, None)
+    style(ax)
+    legend(fig, keys, 0.09, "line")
+    save(fig, "fig5_heavy_queue.png")
 
 
 def main():
@@ -261,10 +292,12 @@ def main():
         sys.exit("results.json not found; run compare/signal_compare.py first")
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
+    NAME.update(data["meta"]["names"])
     fig_delay(data)
     fig_demand(data)
     fig_shift(data)
     fig_peds(data)
+    fig_heavy(data)
 
 
 if __name__ == "__main__":

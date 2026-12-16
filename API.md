@@ -60,6 +60,13 @@ T_sw = clamp(T_DEFAULT + K_F·f − K_WC·w_c − K_WT·w_t − K_PT·p_t,  T_KE
 | K_WT | 0.4 s / s | waiting time of the first red car shortens green |
 | K_PT | 0.6 s / s | pedestrian waiting time shortens green |
 | FLOW_WINDOW | 30 s | sliding window for f (unit: **cars/min**). Measured over at least 10 s and at most the time since the green started |
+| CLEAR_QUEUE | 1 | 1 = green also waits until `queue` of the green phase is 0 (see below); 0 = switch at T_sw only |
+
+The green ends when `t_keep ≥ t_sw` **and**, with CLEAR_QUEUE = 1, the cars that stopped at red for this
+phase have all departed (`queue[green] == 0`). T_KEEP_MAX still ends it in any case. So `t_keep` can pass `t_sw`
+while a queue is being served. Without this rule, heavy traffic on both roads keeps pushing T_sw down to
+T_KEEP_MIN before the queue clears. The time lost at every switch then makes the queues grow without bound
+(see `compare/results/summary.md`).
 
 The sequence is green → yellow (3 s) → all red (2 s) → the other phase goes green.
 T_sw is recalculated 10× per second and after every `/api/sync`.

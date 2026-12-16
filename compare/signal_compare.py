@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Adaptive vs. fixed-time signal comparison.
 
-Runs identical simulated traffic (same random arrivals) through two signal
+Runs identical simulated traffic (same random arrivals) through several signal
 controllers and compares vehicle delay, queues and pedestrian waits.
 
   adaptive : the project's controller, pico/Final/controller.py, imported
-             unchanged and driven by a simulated clock.
+             unchanged with its default parameters (CLEAR_QUEUE on) and
+             driven by a simulated clock.
+  original : the same controller with CLEAR_QUEUE = 0, i.e. the formula
+             alone, as first written. Kept to show why the rule was added.
+  min15    : original + T_KEEP_MIN = 15 s, the alternative fix that was tried.
   fixed    : a traditional fixed-time plan. It subclasses the same Controller,
              so the stage sequence (green -> yellow -> all red), the yellow /
              all-red times and the vehicle / pedestrian signal mapping are
              identical. Only the green time differs: a constant instead of
-             T_sw = F(f, w_c, w_t, p_t). Button presses do not change it.
+             T_sw = F(f, w_c, w_t, p_t), with CLEAR_QUEUE off. Button presses
+             do not change it.
 
 Traffic model (point queues, one lane per approach, 4 approaches):
   - cars arrive as Poisson streams; each approach gets half of its phase's
@@ -75,9 +80,16 @@ SCENARIOS = [
 
 BASELINE_GREEN = DEFAULT_PARAMS["T_DEFAULT"]       # fixed plan with the same default
 GRID = [10, 15, 20, 25, 30, 35, 40, 45]           # fixed greens tried for "best fixed"
-DEMAND_LEVELS = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]   # cars/min per phase
+DEMAND_LEVELS = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26]   # cars/min per phase
 DEMAND_PEDS = 3
-MIN_GREEN_LEVELS = [7, 10, 12, 15, 20]            # T_KEEP_MIN sensitivity, "heavy"
+
+# Controller specs: "adaptive", ("adaptive", ((param, value), ...)) or (green_a, green_b)
+ADAPTIVE = "adaptive"
+ORIGINAL = ("adaptive", (("CLEAR_QUEUE", 0.0),))
+MIN15 = ("adaptive", (("CLEAR_QUEUE", 0.0), ("T_KEEP_MIN", 15.0)))
+BASELINE = (BASELINE_GREEN, BASELINE_GREEN)
+NAMES = {"fixed": "固定 %g 秒" % BASELINE_GREEN, "original": "自適應原版",
+         "adaptive": "自適應改良版", "min15": "原版 + 最短綠燈 15 秒"}
 
 
 class SimClock:
@@ -95,19 +107,17 @@ class FixedTimeController(Controller):
 
     def __init__(self, green_a, green_b):
         self.fixed = {"A": float(green_a), "B": float(green_b)}
-        super().__init__()
+        super().__init__(params={"CLEAR_QUEUE": 0.0})   # a fixed plan never extends green
 
     def compute_t_sw(self, t):
         return self.fixed[self.green]
 
 
 def make_controller(spec, clock):
-    """spec: "adaptive" (project defaults), ("adaptive", param, value) for a
-    sensitivity run, or (green_a, green_b) for a fixed-time plan."""
-    if spec == "adaptive":
+    if spec == ADAPTIVE:
         ctrl = Controller()
     elif spec[0] == "adaptive":
-        ctrl = Controller(params={spec[1]: spec[2]})
+        ctrl = Controller(params=dict(spec[1]))
     else:
         ctrl = FixedTimeController(*spec)
     ctrl.clock = clock
@@ -346,90 +356,102 @@ def write_summary(path, data):
     meta = data["meta"]
     L = []
     w = L.append
+
+    def m(entry, key, metric):
+        return entry[key][metric]["mean"]
+
+    def trio(entry, metric, fmt):
+        return " / ".join(fmt % m(entry, k, metric) for k in ("fixed", "original", "adaptive"))
+
+    def green(entry, key):
+        return (m(entry, key, "green_mean_A") + m(entry, key, "green_mean_B")) / 2
+
     w("# 自適應號誌 vs 傳統固定秒數：模擬比較結果\n")
     w("由 `compare/signal_compare.py` 自動產生。每個情境模擬 %d 秒（前 %d 秒暖機不計），"
-      "共 %d 組亂數種子；表中數字為各種子的平均值。兩種號誌看到的車流與行人完全相同。\n"
+      "共 %d 組亂數種子；表中數字為各種子的平均值。所有號誌看到的車流與行人完全相同。\n"
       % (meta["duration"], meta["warmup"], len(meta["seeds"])))
-    w("- **自適應**：專案的 `pico/Final/controller.py`（未修改，sha256 `%s…`）"
+    w("- **自適應改良版**：專案的 `pico/Final/controller.py`（未修改、預設參數，sha256 `%s…`）。"
+      "綠燈在 T_keep ≥ T_sw **且**紅燈時排隊的車都已通過時才結束（`CLEAR_QUEUE` = 1），最長仍為 T_KEEP_MAX。"
       % meta["controller_sha256"][:12])
-    w("- **固定 %g 秒**：綠燈固定 %g 秒（等於自適應公式的 T_DEFAULT），黃燈 %g 秒、全紅 %g 秒與自適應相同，行人按鈕不影響秒數\n"
+    w("- **自適應原版**：同一份程式但 `CLEAR_QUEUE` = 0，只依公式 T_sw 切換，也就是最初的版本。")
+    w("- **固定 %g 秒**：綠燈固定 %g 秒（等於公式的 T_DEFAULT），黃燈 %g 秒、全紅 %g 秒與自適應相同，"
+      "行人按鈕不影響秒數。"
       % (BASELINE_GREEN, BASELINE_GREEN, DEFAULT_PARAMS["T_YELLOW"], DEFAULT_PARAMS["T_ALL_RED"]))
+    w("\n圖表：[平均車輛延滯](fig1_vehicle_delay.png) · [車流量增加時](fig2_demand_sweep.png) · "
+      "[尖峰轉移排隊](fig3_peak_shift_queue.png) · [行人等待](fig4_ped_wait.png) · "
+      "[雙向繁忙排隊](fig5_heavy_queue.png)\n")
 
-    w("圖表：[平均車輛延滯](fig1_vehicle_delay.png) · [車流量增加時](fig2_demand_sweep.png) · "
-      "[尖峰轉移排隊](fig3_peak_shift_queue.png) · [行人等待](fig4_ped_wait.png)\n")
-
-    w("## 1. 車輛\n")
-    w("| 情境 | 車流 A/B（輛/分） | 平均延滯 固定 → 自適應（秒/輛） | 變化 | 95% 延滯（秒） | 最長等待（秒） | 停車比例 | 平均排隊（輛） | 單向最長排隊（輛） |")
-    w("|---|---|---|---|---|---|---|---|---|")
+    w("## 1. 車輛平均延滯（秒/輛）\n")
+    w("| 情境 | 車流 A/B（輛/分） | %s | %s | %s | 改良版相對固定 |"
+      % (NAMES["fixed"], NAMES["original"], NAMES["adaptive"]))
+    w("|---|---|---|---|---|---|")
     for s in data["scenarios"]:
-        f, a = s["fixed"], s["adaptive"]
-        w("| %s | %s | %.1f → **%.1f** | %+.0f%% | %.0f → %.0f | %.0f → %.0f | %.0f%% → %.0f%% | %.1f → %.1f | %.0f → %.0f |" % (
-            s["name"], s["demand"],
-            f["veh_delay_mean"]["mean"], a["veh_delay_mean"]["mean"],
-            pct_change(a["veh_delay_mean"]["mean"], f["veh_delay_mean"]["mean"]),
-            f["veh_delay_p95"]["mean"], a["veh_delay_p95"]["mean"],
-            f["veh_delay_max"]["mean"], a["veh_delay_max"]["mean"],
-            f["stop_pct"]["mean"], a["stop_pct"]["mean"],
-            f["queue_mean"]["mean"], a["queue_mean"]["mean"],
-            f["queue_max"]["mean"], a["queue_max"]["mean"]))
+        f, o, a = (m(s, k, "veh_delay_mean") for k in ("fixed", "original", "adaptive"))
+        w("| %s | %s | %.1f | %.1f | **%.1f** | %+.0f%% |"
+          % (s["name"], s["demand"], f, o, a, pct_change(a, f)))
     w("")
 
-    w("## 2. 行人與號誌行為\n")
-    w("| 情境 | 行人（人/分） | 行人平均等待 固定 → 自適應（秒） | 變化 | 行人最長等待（秒） | 每小時綠燈次數 | 自適應平均綠燈 A / B（秒） | 無效綠燈（秒/小時） |")
-    w("|---|---|---|---|---|---|---|---|")
+    w("## 2. 車輛細項（固定 / 原版 / 改良版）\n")
+    w("| 情境 | 95% 延滯（秒） | 最長等待（秒） | 停車比例（%） | 平均排隊（輛） | 單向最長排隊（輛） |")
+    w("|---|---|---|---|---|---|")
     for s in data["scenarios"]:
-        f, a = s["fixed"], s["adaptive"]
-        w("| %s | %g | %.1f → **%.1f** | %+.0f%% | %.0f → %.0f | %.0f → %.0f | %.1f / %.1f | %.0f → %.0f |" % (
-            s["name"], s["peds"],
-            f["ped_wait_mean"]["mean"], a["ped_wait_mean"]["mean"],
-            pct_change(a["ped_wait_mean"]["mean"], f["ped_wait_mean"]["mean"]),
-            f["ped_wait_max"]["mean"], a["ped_wait_max"]["mean"],
-            f["greens_per_hour"]["mean"], a["greens_per_hour"]["mean"],
-            a["green_mean_A"]["mean"], a["green_mean_B"]["mean"],
-            f["wasted_green_per_hour"]["mean"], a["wasted_green_per_hour"]["mean"]))
+        w("| %s | %s | %s | %s | %s | %s |" % (
+            s["name"], trio(s, "veh_delay_p95", "%.0f"), trio(s, "veh_delay_max", "%.0f"),
+            trio(s, "stop_pct", "%.0f"), trio(s, "queue_mean", "%.1f"),
+            trio(s, "queue_max", "%.0f")))
     w("")
 
-    w("## 3. 與「事後調到最好」的固定秒數比較\n")
+    w("## 3. 行人與號誌行為（固定 / 原版 / 改良版）\n")
+    w("| 情境 | 行人（人/分） | 行人平均等待（秒） | 行人最長等待（秒） | 每小時綠燈次數 | 改良版平均綠燈 A / B（秒） | 無效綠燈（秒/小時） |")
+    w("|---|---|---|---|---|---|---|")
+    for s in data["scenarios"]:
+        w("| %s | %g | %s | %s | %s | %.1f / %.1f | %s |" % (
+            s["name"], s["peds"], trio(s, "ped_wait_mean", "%.1f"),
+            trio(s, "ped_wait_max", "%.0f"), trio(s, "greens_per_hour", "%.0f"),
+            m(s, "adaptive", "green_mean_A"), m(s, "adaptive", "green_mean_B"),
+            trio(s, "wasted_green_per_hour", "%.0f")))
+    w("")
+
+    w("## 4. 與「事後調到最好」的固定秒數比較\n")
     w("對每個情境試遍 A、B 綠燈各 %s 秒的所有組合（%d 種），挑出平均延滯最低的一組。"
       "這是知道車流後才調出來的理想固定時制，實際路口通常做不到；時變情境只能選一組固定秒數撐整個小時。\n"
       % ("/".join("%g" % g for g in meta["grid"]), len(meta["grid"]) ** 2))
-    w("| 情境 | 最佳固定 A / B（秒） | 最佳固定延滯（秒/輛） | 自適應延滯（秒/輛） | 自適應相對最佳固定 |")
-    w("|---|---|---|---|---|")
+    w("| 情境 | 最佳固定 A / B（秒） | 最佳固定延滯 | 原版延滯 | 改良版延滯 | 改良版相對最佳固定 |")
+    w("|---|---|---|---|---|---|")
     for s in data["scenarios"]:
         b = s["best_fixed"]
-        a = s["adaptive"]["veh_delay_mean"]["mean"]
-        w("| %s | %g / %g | %.1f | %.1f | %+.0f%% |" % (
-            s["name"], b["green_a"], b["green_b"], b["veh_delay_mean"], a,
-            pct_change(a, b["veh_delay_mean"])))
+        a = m(s, "adaptive", "veh_delay_mean")
+        w("| %s | %g / %g | %.1f | %.1f | %.1f | %+.0f%% |" % (
+            s["name"], b["green_a"], b["green_b"], b["veh_delay_mean"],
+            m(s, "original", "veh_delay_mean"), a, pct_change(a, b["veh_delay_mean"])))
     w("")
 
-    w("## 4. 車流量增加時\n")
-    w("A、B 兩向車流相同、行人 %g 人/分，逐步增加車流。\n" % DEMAND_PEDS)
-    w("| 車流 A/B（輛/分） | 固定 %g 秒延滯（秒/輛） | 自適應延滯（秒/輛） | 變化 | 自適應平均綠燈（秒） |" % BASELINE_GREEN)
-    w("|---|---|---|---|---|")
+    w("## 5. 車流量增加時\n")
+    w("A、B 兩向車流相同、行人 %g 人/分，逐步增加車流。延滯單位：秒/輛。\n" % DEMAND_PEDS)
+    w("| 車流 A/B（輛/分） | %s | %s | %s | 原版平均綠燈（秒） | 改良版平均綠燈（秒） |"
+      % (NAMES["fixed"], NAMES["original"], NAMES["adaptive"]))
+    w("|---|---|---|---|---|---|")
     for d in data["demand_sweep"]:
-        f, a = d["fixed"], d["adaptive"]
-        w("| %g/%g | %.1f | %.1f | %+.0f%% | %.1f |" % (
-            d["rate"], d["rate"], f["veh_delay_mean"]["mean"], a["veh_delay_mean"]["mean"],
-            pct_change(a["veh_delay_mean"]["mean"], f["veh_delay_mean"]["mean"]),
-            (a["green_mean_A"]["mean"] + a["green_mean_B"]["mean"]) / 2))
+        w("| %g/%g | %.1f | %.1f | **%.1f** | %.1f | %.1f |" % (
+            d["rate"], d["rate"], m(d, "fixed", "veh_delay_mean"),
+            m(d, "original", "veh_delay_mean"), m(d, "adaptive", "veh_delay_mean"),
+            green(d, "original"), green(d, "adaptive")))
     w("")
 
-    heavy = next(s for s in data["scenarios"] if s["key"] == "heavy")
-    w("## 5. 參數敏感度：最短綠燈 T_KEEP_MIN（%s情境）\n" % heavy["name"])
-    w("只改 T_KEEP_MIN，其他參數維持專案預設。這不是專案目前的設定，用來說明第 4 節車多時變差的原因。\n")
-    w("| T_KEEP_MIN（秒） | 自適應延滯（秒/輛） | 平均綠燈（秒） | 每小時綠燈次數 |")
-    w("|---|---|---|---|")
-    for d in data["min_green"]:
-        a = d["adaptive"]
-        w("| %g%s | %.1f | %.1f | %.0f |" % (
-            d["value"], "（預設）" if d["value"] == DEFAULT_PARAMS["T_KEEP_MIN"] else "",
-            a["veh_delay_mean"]["mean"],
-            (a["green_mean_A"]["mean"] + a["green_mean_B"]["mean"]) / 2,
-            a["greens_per_hour"]["mean"]))
-    w("| 對照：固定 %g 秒 | %.1f | %g | %.0f |" % (
-        BASELINE_GREEN, heavy["fixed"]["veh_delay_mean"]["mean"], BASELINE_GREEN,
-        heavy["fixed"]["greens_per_hour"]["mean"]))
+    w("## 6. 為什麼用「放完排隊再切換」，而不是加長最短綠燈\n")
+    w("原版在兩向車流都很大時，公式因為對向一直有很多車在等而把綠燈壓到最短的 %g 秒；"
+      "每次換燈約浪費 %g 秒（起步 %g + 黃燈未用 %g + 全紅 %g），路口每小時能放行的車變少，排隊越來越長，形成惡性循環。"
+      "下表比較兩種修法（延滯，秒/輛）：\n" % (
+          DEFAULT_PARAMS["T_KEEP_MIN"],
+          STARTUP + DEFAULT_PARAMS["T_YELLOW"] - YELLOW_USE + DEFAULT_PARAMS["T_ALL_RED"],
+          STARTUP, DEFAULT_PARAMS["T_YELLOW"] - YELLOW_USE, DEFAULT_PARAMS["T_ALL_RED"]))
+    w("| 情境 | %s | %s | %s | %s |"
+      % (NAMES["original"], NAMES["min15"], NAMES["adaptive"], NAMES["fixed"]))
+    w("|---|---|---|---|---|")
+    for s in data["scenarios"]:
+        w("| %s | %.1f | %.1f | **%.1f** | %.1f |" % (
+            s["name"], m(s, "original", "veh_delay_mean"), m(s, "min15", "veh_delay_mean"),
+            m(s, "adaptive", "veh_delay_mean"), m(s, "fixed", "veh_delay_mean")))
     w("")
 
     w("## 模型與指標說明\n")
@@ -464,26 +486,19 @@ def main():
         grid = [10, 20, 30, 45]
     seeds = list(range(1, args.seeds + 1))
     fixed_specs = [(ga, gb) for ga in grid for gb in grid]
-    baseline = (BASELINE_GREEN, BASELINE_GREEN)
-    if baseline not in fixed_specs:
-        fixed_specs.append(baseline)
+    if BASELINE not in fixed_specs:
+        fixed_specs.append(BASELINE)
+    recorded = (ADAPTIVE, ORIGINAL, BASELINE)
 
-    heavy = next(s for s in SCENARIOS if s["key"] == "heavy")
-    min_green_specs = [("adaptive", "T_KEEP_MIN", float(v)) for v in MIN_GREEN_LEVELS
-                       if v != DEFAULT_PARAMS["T_KEEP_MIN"]]
     jobs = []
     for scn in SCENARIOS:
         for seed in seeds:
-            jobs.append((scn["key"], scn, seed, "adaptive", seed == 1))
-            for spec in fixed_specs:
-                jobs.append((scn["key"], scn, seed, spec, seed == 1 and spec == baseline))
-            if scn is heavy:
-                for spec in min_green_specs:
-                    jobs.append((scn["key"], scn, seed, spec, False))
+            for spec in [ADAPTIVE, ORIGINAL, MIN15] + fixed_specs:
+                jobs.append((scn["key"], scn, seed, spec, seed == 1 and spec in recorded))
     for rate in DEMAND_LEVELS:
         scn = {"segments": [(0, rate, rate)], "peds": DEMAND_PEDS}
         for seed in seeds:
-            for spec in ("adaptive", baseline):
+            for spec in (ADAPTIVE, ORIGINAL, BASELINE):
                 jobs.append(("demand_%g" % rate, scn, seed, spec, False))
 
     t0 = time.time()
@@ -502,12 +517,11 @@ def main():
         "meta": {
             "duration": DURATION, "warmup": WARMUP, "seeds": seeds, "dt": DT,
             "headway": HEADWAY, "startup": STARTUP, "yellow_use": YELLOW_USE,
-            "baseline_green": BASELINE_GREEN, "grid": grid,
+            "baseline_green": BASELINE_GREEN, "grid": grid, "names": NAMES,
             "controller_params": DEFAULT_PARAMS, "controller_sha256": sha,
         },
         "scenarios": [],
         "demand_sweep": [],
-        "min_green": [],
     }
 
     def agg(tag, spec):
@@ -518,7 +532,8 @@ def main():
         demand = " → ".join("%g/%g" % (s[1], s[2]) for s in seg)
         entry = {"key": k, "name": scn["name"], "demand": demand,
                  "peds": scn["peds"], "segments": seg,
-                 "adaptive": agg(k, "adaptive"), "fixed": agg(k, baseline)}
+                 "fixed": agg(k, BASELINE), "original": agg(k, ORIGINAL),
+                 "adaptive": agg(k, ADAPTIVE), "min15": agg(k, MIN15)}
         sweep = []
         for spec in fixed_specs:
             a = agg(k, spec)
@@ -527,30 +542,31 @@ def main():
                           "ped_wait_mean": a["ped_wait_mean"]["mean"]})
         entry["sweep"] = sweep
         entry["best_fixed"] = min(sweep, key=lambda r: r["veh_delay_mean"])
-        entry["series"] = {"adaptive": results[(k, 1, "adaptive")]["series"],
-                           "fixed": results[(k, 1, baseline)]["series"]}
+        entry["series"] = {"fixed": results[(k, 1, BASELINE)]["series"],
+                           "original": results[(k, 1, ORIGINAL)]["series"],
+                           "adaptive": results[(k, 1, ADAPTIVE)]["series"]}
         data["scenarios"].append(entry)
     for rate in DEMAND_LEVELS:
         tag = "demand_%g" % rate
         data["demand_sweep"].append({"rate": rate, "peds": DEMAND_PEDS,
-                                     "adaptive": agg(tag, "adaptive"),
-                                     "fixed": agg(tag, baseline)})
-    for v in MIN_GREEN_LEVELS:
-        spec = "adaptive" if v == DEFAULT_PARAMS["T_KEEP_MIN"] else ("adaptive", "T_KEEP_MIN", float(v))
-        data["min_green"].append({"value": v, "adaptive": agg(heavy["key"], spec)})
+                                     "fixed": agg(tag, BASELINE),
+                                     "original": agg(tag, ORIGINAL),
+                                     "adaptive": agg(tag, ADAPTIVE)})
 
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "results.json"), "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     write_summary(os.path.join(args.out, "summary.md"), data)
 
-    print("\n%-18s %22s %22s %16s" % ("scenario", "veh delay fixed->adapt", "ped wait fixed->adapt", "best fixed A/B"))
+    print("\nmean vehicle delay (s/veh)")
+    print("%-10s %9s %9s %9s %9s %14s" % ("scenario", "fixed", "original", "adaptive", "min15",
+                                          "best fixed"))
     for s in data["scenarios"]:
-        f, a, b = s["fixed"], s["adaptive"], s["best_fixed"]
-        print("%-18s %10.1f -> %-9.1f %10.1f -> %-9.1f %6g/%-4g %.1f" % (
-            s["key"], f["veh_delay_mean"]["mean"], a["veh_delay_mean"]["mean"],
-            f["ped_wait_mean"]["mean"], a["ped_wait_mean"]["mean"],
-            b["green_a"], b["green_b"], b["veh_delay_mean"]))
+        b = s["best_fixed"]
+        print("%-10s %9.1f %9.1f %9.1f %9.1f %6.1f (%g/%g)" % (
+            s["key"], *(s[k]["veh_delay_mean"]["mean"]
+                        for k in ("fixed", "original", "adaptive", "min15")),
+            b["veh_delay_mean"], b["green_a"], b["green_b"]))
     print("\nWrote %s/results.json and summary.md" % args.out)
 
 
