@@ -35,6 +35,12 @@
    "adaptive": "自適應改良版",
    "min15": "原版 + 最短綠燈 15 秒"
   },
+  "names_en": {
+   "fixed": "Fixed 20 s",
+   "original": "Original adaptive",
+   "adaptive": "Improved adaptive",
+   "min15": "Original + 15 s min green"
+  },
   "controller_params": {
    "T_DEFAULT": 20.0,
    "T_KEEP_MIN": 7.0,
@@ -55,6 +61,7 @@
   {
    "key": "low",
    "name": "離峰（車少）",
+   "name_en": "Off-peak",
    "demand": "4/4",
    "peds": 1,
    "segments": [
@@ -15883,6 +15890,7 @@
   {
    "key": "balanced",
    "name": "平衡車流",
+   "name_en": "Balanced",
    "demand": "10/10",
    "peds": 3,
    "segments": [
@@ -31683,6 +31691,7 @@
   {
    "key": "rush",
    "name": "單向尖峰（A 多）",
+   "name_en": "One-way rush (A heavy)",
    "demand": "30/5",
    "peds": 3,
    "segments": [
@@ -48708,6 +48717,7 @@
   {
    "key": "heavy",
    "name": "雙向繁忙",
+   "name_en": "Heavy both ways",
    "demand": "22/22",
    "peds": 4,
    "segments": [
@@ -64879,6 +64889,7 @@
   {
    "key": "peds",
    "name": "行人多",
+   "name_en": "Many pedestrians",
    "demand": "10/10",
    "peds": 12,
    "segments": [
@@ -80707,6 +80718,7 @@
   {
    "key": "shift",
    "name": "尖峰轉移（時變）",
+   "name_en": "Shifting peak (time-varying)",
    "demand": "28/6 → 10/10 → 6/28",
    "peds": 3,
    "segments": [

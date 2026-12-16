@@ -1,5 +1,7 @@
 # 自適應號誌 vs 傳統固定秒數：模擬比較結果
 
+[English version](summary_en.md)
+
 由 `compare/signal_compare.py` 自動產生。每個情境模擬 3600 秒（前 300 秒暖機不計），共 10 組亂數種子；表中數字為各種子的平均值。所有號誌看到的車流與行人完全相同。
 
 - **自適應改良版**：專案的 `pico/Final/controller.py`（未修改、預設參數，sha256 `05e17e926242…`）。綠燈在 T_keep ≥ T_sw **且**紅燈時排隊的車都已通過時才結束（`CLEAR_QUEUE` = 1），最長仍為 T_KEEP_MAX。
