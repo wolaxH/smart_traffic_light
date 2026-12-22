@@ -39,6 +39,7 @@ _env = _load_env()
 # together with the .py files: mpremote cp .env :
 WIFI_SSID = _env.get("WIFI_SSID", "")
 WIFI_PASSWORD = _env.get("WIFI_PASSWORD", "")
+TRANSPORT = _env.get("TRANSPORT", "wifi" if WIFI_SSID else "usb").lower()
 
 # Port of the HTTP API. 80 on the Pico; use 8080 on the laptop (80 needs admin).
 PICO_PORT = 80
@@ -55,3 +56,6 @@ PED_LED_PINS = {"A": None, "B": None}
 # Optional physical crossing button: GPIO number and which road it crosses.
 BUTTON_PIN = None
 BUTTON_ROAD = "A"
+
+# Pico 2 W only. Set SIREN_MIC=1 in .env for GP26 instead of browser PCM.
+SIREN_MIC = _env.get("SIREN_MIC", "0") == "1"

@@ -1,8 +1,6 @@
-// Vehicles and pedestrians. They obey the signal states received from the Pico
-// and report events back to it:
-//   arrive {phase}          a car stopped at a red/yellow light
-//   depart {phase, waited}  a car crossed the stop line (waited = it had stopped)
-//   ped    {road}           a crossing button was pressed for road A or B
+// Vehicle states are ground truth for comparison. Only button presses are
+// sent as events. The controller infers traffic from the instrument readings.
+import { TrafficSensors } from './sensors.js';
 import * as THREE from 'three';
 import { APPROACHES, CROSSWALKS, ARM, LANE, RW, STOP, CW_IN, CW_OUT, CURB, rightOf } from './world.js';
 
@@ -49,6 +47,7 @@ export class Simulation {
   constructor(scene, emit) {
     this.scene = scene;
     this.emit = emit;                 // (event) => void
+    this.sensors = new TrafficSensors();
     this.rates = { A: 10, B: 10, P: 3 };   // cars/min per phase, peds/min
     this.turnShare = 0.25;            // fraction of cars turning right
     this.cars = { N: [], S: [], E: [], W: [] };
@@ -65,6 +64,7 @@ export class Simulation {
   }
 
   clear() {
+    this.sensors.reset();
     for (const list of Object.values(this.cars)) for (const c of list) this.scene.remove(c.mesh);
     for (const p of this.peds) this.scene.remove(p.mesh);
     this.cars = { N: [], S: [], E: [], W: [] };
@@ -83,19 +83,48 @@ export class Simulation {
   }
 
   // ------------------------------------------------------------------ cars --
-  spawnCar(k) {
+  activePolice() {
+    // Keep the request until the rear bumper clears the far crosswalk.
+    return this.allCars().find(c => c.lights.length && c.s < ARM + CW_OUT + CAR_LEN);
+  }
+
+  spawnPolice() {
+    const open = Object.keys(this.cars).filter(k => {
+      const last = this.cars[k].at(-1);
+      return !last || last.s >= CAR_LEN + 5;
+    });
+    return open.length ? this.spawnCar(pick(open), true) : null;
+  }
+
+  spawnCar(k, police = false) {
     const list = this.cars[k];
     const last = list[list.length - 1];
     if (last && last.s - CAR_LEN < 5) { this.backlog[k] = Math.min(this.backlog[k] + 1, 5); return; }
     const a = APPROACHES[k];
-    const route = Math.random() < this.turnShare ? 'R' : 'S';
+    const route = !police && Math.random() < this.turnShare ? 'R' : 'S';
     const vmax = 9 + Math.random() * 4;
     const mesh = new THREE.Group();
-    const body = new THREE.Mesh(this.carGeo.body, new THREE.MeshStandardMaterial({ color: pick(CAR_COLORS), roughness: 0.4, metalness: 0.3 }));
+    const body = new THREE.Mesh(this.carGeo.body, new THREE.MeshStandardMaterial({ color: police ? 0xffffff : pick(CAR_COLORS), roughness: 0.4, metalness: 0.3 }));
     body.position.y = 0.6; body.castShadow = true;
     const cabin = new THREE.Mesh(this.carGeo.cabin, this.carGeo.glass);
     cabin.position.set(0, 1.25, -0.3); cabin.castShadow = true;
     mesh.add(body, cabin);
+    const lights = [];
+    if (police) {
+      this.lightBox ??= new THREE.BoxGeometry(0.77, 0.32, 0.48);
+      this.stripeBox ??= new THREE.BoxGeometry(1.84, 0.38, CAR_LEN - 0.1);
+      this.stripe ??= new THREE.MeshStandardMaterial({ color: 0x142f58 });
+      const stripe = new THREE.Mesh(this.stripeBox, this.stripe);
+      stripe.position.y = 0.68;
+      mesh.add(stripe);
+      for (const side of [-1, 1]) {
+        const mat = new THREE.MeshBasicMaterial({ color: side < 0 ? 0xff1435 : 0x126aff });
+        const lamp = new THREE.Mesh(this.lightBox, mat);
+        lamp.position.set(side * 0.4, 1.72, -0.3);
+        mesh.add(lamp);
+        lights.push(lamp);
+      }
+    }
     let blinkers = null;
     if (route === 'R') {   // right indicator, front and back (car faces +z, right is -x)
       const mat = this.carGeo.blinker.clone();
@@ -109,7 +138,7 @@ export class Simulation {
     this.scene.add(mesh);
     const v = last ? Math.min(vmax, last.v) : vmax;
     const c = {
-      id: nextCarId++, k, a, route, s: 0, v, vmax, mesh, blinkers,
+      id: nextCarId++, k, a, route, s: 0, v, vmax, mesh, blinkers, lights,
       arrived: false, passed: false, yellow: null,
       // crosswalks on this route and where to stop for them
       cws: [
@@ -121,6 +150,7 @@ export class Simulation {
     };
     list.push(c);
     this.pose(c);
+    return c;
   }
 
   pose(c) {
@@ -186,19 +216,21 @@ export class Simulation {
       c.s = Math.max(c.s, Math.min(c.s + c.v * dt, limit));
       if (c.s === limit) c.v = 0;
 
-      // events for the controller
+      // Ground truth for the comparison panel only.
       if (!c.passed && !c.arrived && light !== 'green' && c.v < 0.3) {
         c.arrived = true;
-        this.emit({ type: 'arrive', phase: c.a.phase });
       }
       if (!c.passed && c.s >= STOP_S) {
         c.passed = true;
-        this.emit({ type: 'depart', phase: c.a.phase, waited: c.arrived });
       }
 
       this.pose(c);
       c.mesh.position.set(c.x, 0, c.z);
       c.mesh.rotation.y = Math.atan2(c.hx, c.hz);
+      if (c.lights.length) {
+        c.lights[0].visible = blink;
+        c.lights[1].visible = !blink;
+      }
       if (c.blinkers) c.blinkers.emissiveIntensity = blink && c.s < S_TURN + ARC + 3 ? 2 : 0;
     }
 
@@ -219,11 +251,13 @@ export class Simulation {
 
   // Spawn a pedestrian heading for crosswalk `name`. If atCurb, they appear at
   // the waiting spot and press the button right away (on-screen button).
-  spawnPed(name, atCurb = false) {
+  spawnPed(name, atCurb = false, side = Math.random() < 0.5 ? -1 : 1) {
     const cw = CROSSWALKS[name];
-    const side = Math.random() < 0.5 ? -1 : 1;
     const along = cw.axis === 'x' ? 0 : 1;    // index of coordinate they walk along
-    const fixed = cw.at[1 - along];
+    const used = this.peds.filter(p => p.cw === name && p.side === side &&
+      (p.stage === 'waiting' || p.stage === 'approach')).map(p => p.slot);
+    const slot = [0, 1, 2].find(n => !used.includes(n)) ?? 2;
+    const fixed = cw.at[1 - along] + Math.sign(cw.at[1 - along]) * slot * 0.65;
     const out = Math.sign(fixed);
     const spot = (s) => (along === 0 ? [s * CURB, fixed] : [fixed, s * CURB]);
     const start = spot(side), end = spot(-side);
@@ -242,7 +276,7 @@ export class Simulation {
     mesh.castShadow = true;
     this.scene.add(mesh);
     const p = {
-      cw: name, road: cw.road, mesh, along,
+      cw: name, road: cw.road, mesh, along, side, slot,
       path: atCurb ? [start, end, clampWalk(away)] : [clampWalk(from), start, end, clampWalk(away)],
       stage: atCurb ? 'waiting' : 'approach', onRoad: false, pressed: false,
       pos: atCurb ? [...start] : [...clampWalk(from)],
@@ -255,6 +289,7 @@ export class Simulation {
 
   press(p) {
     p.pressed = true;
+    this.sensors.press(p.cw);
     this.emit({ type: 'ped', road: p.road });
   }
 
@@ -305,7 +340,12 @@ export class Simulation {
       else if (this.backlog[k] > 0 && Math.random() < dt) { this.backlog[k]--; this.spawnCar(k); }
     }
     if (Math.random() < (this.rates.P / 60) * dt) this.spawnPed(pick(Object.keys(CROSSWALKS)));
-    this.updateCars(dt, sig);
-    this.updatePeds(dt, sig);
+    // Keep motion and collision checks stable when rendering slows down.
+    const steps = Math.max(1, Math.ceil(dt / 0.025));
+    for (let n = 0; n < steps; n++) {
+      this.updateCars(dt / steps, sig);
+      this.updatePeds(dt / steps, sig);
+      this.sensors.scan(this.cars, this.peds, CAR_LEN, dt / steps);
+    }
   }
 }

@@ -25,10 +25,14 @@ Traffic model (point queues, one lane per approach, 4 approaches):
   - cars keep crossing during the first YELLOW_USE seconds of yellow
   - pedestrians arrive at one of the 4 crosswalks; if the walk signal is not
     on, they press the button and wait for WALK
-Events sent to the controller follow API.md and web/public/sim.js:
+Events sent to the controller use its event interface (API.md):
   arrive {phase}          a car is held at a non-green light
   depart {phase, waited}  a car crosses the stop line
   ped {road}              a crossing button press
+The web simulation no longer sends arrive / depart: it sends virtual radar and
+ToF snapshots, from which the controller estimates the queue. This script
+feeds exact counts instead, so it measures the timing logic with perfect
+detection, not the sensor estimator.
 The controller receives the events of every 0.1 s step through sync(), which
 also runs its update(), i.e. the 10 Hz control loop of main.py.
 
@@ -401,8 +405,10 @@ SUMMARY_TEXT = {
             "- 放行：綠燈且車道空出時直接通過不停車；排隊車輛在綠燈開始 %(startup)g 秒後起步，"
             "之後每 %(headway)g 秒放行一輛（飽和車流 1800 輛/小時/車道）；黃燈前 %(yuse)g 秒仍可通過。",
             "- 行人：隨機到 4 個行人穿越道之一；不是 WALK 就按按鈕並等待，WALK 時才過。",
-            "- 送給控制器的事件與網頁模擬相同（arrive / depart / ped），每 0.1 秒以 `sync()` 送一次，"
-            "並同時執行控制器的 10 Hz 更新。程式每一步都檢查控制器的排隊數與模擬一致。",
+            "- 控制器透過事件介面（arrive / depart / ped）取得精確的排隊數，每 0.1 秒以 `sync()` 送一次，"
+            "並同時執行控制器的 10 Hz 更新。程式每一步都檢查控制器的排隊數與模擬一致。"
+            "網頁模擬改送虛擬雷達與 ToF 感測資料，由控制器自行估算排隊；"
+            "這裡比較的是偵測完全準確時的切換邏輯，不包含感測估算的誤差。",
             "- **平均延滯**：車輛抵達到通過停止線的時間（不停車通過為 0）。**停車比例**：在紅燈或黃燈前停下的車輛比例。",
             "- **平均排隊**：四個方向排隊車數總和的時間平均。**單向最長排隊**：A 或 B 相位排隊車數的最大值。",
             "- **無效綠燈**：綠燈這邊沒人排隊、%(gap)g 秒內沒有車通過，但對向有車在等的時間。",
@@ -463,9 +469,11 @@ SUMMARY_TEXT = {
             "1800 veh/h/lane); cars may still cross during the first %(yuse)g s of yellow.",
             "- Pedestrians: arrive at one of the 4 crosswalks at random; unless the signal shows WALK they press "
             "the button and wait, then cross on WALK.",
-            "- The controller receives the same events as from the web simulation (arrive / depart / ped) through "
-            "`sync()` every 0.1 s, which also runs its 10 Hz update. Every step checks that the controller's queue "
-            "count matches the simulation.",
+            "- The controller gets exact queue counts through its event interface (arrive / depart / ped), sent "
+            "with `sync()` every 0.1 s, which also runs its 10 Hz update. Every step checks that the controller's "
+            "queue count matches the simulation. The web simulation sends virtual radar and ToF readings instead "
+            "and the controller estimates the queue from them; these results measure the switching logic with "
+            "perfect detection and leave out sensor estimation error.",
             "- **Mean delay**: time from arrival to crossing the stop line (0 for a car that does not stop). "
             "**Cars stopped**: share of cars that stopped at a red or yellow light.",
             "- **Mean queue**: time average of the total queue over the four approaches. **Longest queue, one "

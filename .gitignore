@@ -5,6 +5,8 @@
 
 # Python
 .venv/
+.usb-libs/
+usb-backups/
 venv/
 __pycache__/
 *.py[cod]

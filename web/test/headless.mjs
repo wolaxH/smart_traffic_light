@@ -16,7 +16,7 @@ const t0 = Date.now();
 while ((Date.now() - t0) / 1000 < T) {
   for (let i = 0; i < 4; i++) sim.step(0.05, state);
   await new Promise(r => setTimeout(r, 200));
-  state = await post('/sync', { events: pending.splice(0) });
+  state = await post('/sync', { events: pending.splice(0), sensors: sim.sensors.frame });
   if (state.state !== last) { switches.push(`${((Date.now()-t0)/1000).toFixed(1)}s ${last}->${state.state} (t_sw=${state.t_sw}, f=${state.f}, w_c=${state.w_c}, w_t=${state.w_t}, p_t=${state.p_t})`); last = state.state; }
   for (const ph of ['A','B']) if (sim.waiting(ph) !== state.queue[ph]) { /* allow transient */ }
   const all = sim.allCars();

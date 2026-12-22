@@ -27,12 +27,14 @@ DEFAULT_PARAMS = {
     "K_WC": 1.5,          # s per car waiting at red            -> shortens green
     "K_WT": 0.4,          # s per s since 1st car hit red       -> shortens green
     "K_PT": 0.6,          # s per s since 1st pedestrian press  -> shortens green
+    "K_PC": 0.5,          # s per occupied waiting cell on the blocked crossing
     "FLOW_WINDOW": 30.0,  # s   sliding window used to measure f
     "UPDATE_HZ": 10.0,    # fixed-frequency recalculation
     "CLEAR_QUEUE": 1.0,   # 1 = hold green until its waiting queue is served; 0 = off
 }
 
 OTHER = {"A": "B", "B": "A"}
+ROADS = {"N": "A", "S": "A", "E": "B", "W": "B"}
 
 
 class Clock:
@@ -64,12 +66,19 @@ class Controller:
         self.reset()
 
     # ---------------------------------------------------------------- state --
-    def reset(self):
+    def reset(self, clearance=False):
         t = self.clock.now()
-        self.green = "A"           # phase that has / is losing / is gaining right of way
-        self.stage = "GREEN"       # GREEN | YELLOW | ALL_RED
+        self.green = "B" if clearance else "A"  # phase that has / is losing / is gaining right of way
+        self.stage = "ALL_RED" if clearance else "GREEN"  # GREEN | YELLOW | ALL_RED
         self.stage_start = t
+        self.priority = None
+        self.priority_until = 0
+        self.crossing = False
         self.queue = {"A": 0, "B": 0}           # cars waiting at the light
+        self.sensor_time = None
+        self.ped_count = {"A": 0, "B": 0}
+        self.lanes = {k: {"tracks": {}, "queued": 0, "passed": 0,
+                          "since": [None] * 6, "people": 0} for k in ROADS}
         self.w_start = {"A": None, "B": None}   # first car arrived at red
         self.p_start = {"A": None, "B": None}   # first ped asked to cross road X
         self.departures = {"A": [], "B": []}    # stop-line crossing timestamps
@@ -92,6 +101,75 @@ class Controller:
         return "dont_walk"
 
     # --------------------------------------------------------------- events --
+    def read_radar(self, lane, phase, targets, now):
+        # Rows contain track ID, bumper distance to stop line, lateral position
+        # and approach speed. All distances are in cm and speed is in cm/s.
+        tracks = lane["tracks"]
+        for key in list(tracks):
+            if now - tracks[key]["seen"] > 0.8:
+                del tracks[key]
+        for row in targets[:16]:
+            if not isinstance(row, list) or len(row) != 4 or not all(isinstance(v, int) for v in row):
+                continue
+            key, distance, lateral, speed = row
+            if not (30 <= lateral <= 370 and -400 <= distance <= 4050 and speed >= -25):
+                continue
+            track = tracks.get(key)
+            if track is None:
+                if distance < 0:
+                    continue
+                track = tracks[key] = {"queued": False, "slow": None, "passed": False}
+            track["seen"] = now
+            if track["passed"]:
+                continue
+            # The margin is larger than the simulated position jitter.
+            if distance < -10:
+                self.departures[phase].append(now)
+                lane["passed"] += 1
+                track["passed"] = True
+                track["queued"] = False
+            elif not track["queued"]:
+                if abs(speed) > 50 or self.signal(phase) == "green":
+                    track["slow"] = None
+                elif track["slow"] is None:
+                    track["slow"] = now
+                elif now - track["slow"] >= 0.6:
+                    track["queued"] = True
+        lane["queued"] = sum(1 for track in tracks.values() if track["queued"])
+
+    def read_sensors(self, readings):
+        """Process tracked objects and overhead range cells independently."""
+        now = self.clock.now()
+        for k, phase in ROADS.items():
+            sample = readings.get(k)
+            lane = self.lanes[k]
+            if not isinstance(sample, dict):
+                self.read_radar(lane, phase, [], now)
+                continue
+            radar, tof = sample.get("radar"), sample.get("tof")
+            if not isinstance(radar, list) or not isinstance(tof, list) or len(tof) != 6:
+                continue
+            if any(not isinstance(n, int) or n < 0 for n in tof):
+                continue
+            self.sensor_time = now
+            self.read_radar(lane, phase, radar, now)
+            since = lane["since"]
+            for i, mm in enumerate(tof):
+                if not 400 <= mm <= 2300:
+                    since[i] = None
+                elif since[i] is None:
+                    since[i] = now
+            lane["people"] = sum(1 for start in since if start is not None and now - start >= 0.5)
+        for phase, arms in (("A", "NS"), ("B", "EW")):
+            self.queue[phase] = sum(self.lanes[k]["queued"] for k in arms)
+            if not self.queue[phase]:
+                self.w_start[phase] = None
+            elif self.signal(phase) != "green" and self.w_start[phase] is None:
+                self.w_start[phase] = now
+            self.ped_count[phase] = sum(self.lanes[k]["people"] for k in arms)
+            if self.ped_count[phase]:
+                self.ped_press(phase)
+
     def handle_event(self, e):
         t = self.clock.now()
         kind = e.get("type")
@@ -147,9 +225,28 @@ class Controller:
         p_t = 0.0 if self.p_start[g] is None else t - self.p_start[g]
 
         raw = P["T_DEFAULT"] + P["K_F"] * f - P["K_WC"] * w_c \
-            - P["K_WT"] * w_t - P["K_PT"] * p_t
+            - P["K_WT"] * w_t - P["K_PT"] * p_t - P["K_PC"] * self.ped_count[g]
         self.vars = {"f": f, "w_t": w_t, "w_c": w_c, "p_t": p_t}
         return min(P["T_KEEP_MAX"], max(P["T_KEEP_MIN"], raw))
+
+    def police_report(self, report, detected):
+        # Only a matching live simulation report can renew an accepted request.
+        if report is None:
+            self.priority = None
+            return
+        if not isinstance(report, dict):
+            return
+        phase = report.get("phase")
+        if phase not in ("A", "B"):
+            return
+        now = self.clock.now()
+        if now >= self.priority_until:
+            self.priority = None
+        if self.priority is None and detected:
+            self.priority = phase
+        if self.priority == phase:
+            self.priority_until = now + 3
+            self.crossing = report.get("crossing", True)
 
     # --------------------------------------------------------- state machine
     def update(self):
@@ -157,18 +254,35 @@ class Controller:
         P = self.params
         t = self.clock.now()
         in_stage = t - self.stage_start
+        if self.sensor_time is not None and t - self.sensor_time > 3:
+            self.sensor_time = None
+            for phase in OTHER:
+                self.queue[phase] = self.ped_count[phase] = 0
+                self.w_start[phase] = None
+            for lane in self.lanes.values():
+                lane["tracks"] = {}
+                lane["since"] = [None] * 6
+                lane["queued"] = lane["people"] = 0
+        if t >= self.priority_until:
+            self.priority = None
         if self.stage == "GREEN":
             self.t_sw = self.compute_t_sw(t)
+            if self.priority == self.green:
+                return
             served = not P["CLEAR_QUEUE"] or self.queue[self.green] == 0 \
                 or in_stage >= P["T_KEEP_MAX"]
-            if in_stage >= self.t_sw and served:
-                self.p_start[self.green] = None   # waiting pedestrians get to cross
+            switch = (in_stage >= P["T_KEEP_MIN"] if self.priority
+                      else in_stage >= self.t_sw and served)
+            if switch:
                 self._set_stage("YELLOW", t)
         elif self.stage == "YELLOW":
             if in_stage >= P["T_YELLOW"]:
                 self._set_stage("ALL_RED", t)
         elif in_stage >= P["T_ALL_RED"]:
-            self.green = OTHER[self.green]
+            if self.priority and self.crossing:
+                return
+            self.green = self.priority or OTHER[self.green]
+            self.p_start[OTHER[self.green]] = None  # WALK actually begins
             self.w_start[self.green] = None       # this phase stops waiting
             self._set_stage("GREEN", t)
             self.t_sw = self.compute_t_sw(t)
@@ -194,6 +308,7 @@ class Controller:
 
         return {
             "state": self.green + "_" + self.stage,
+            "priority": self.priority,
             "green": None if self.stage == "ALL_RED" else self.green,
             "signals": {"A": self.signal("A"), "B": self.signal("B")},
             "ped": {"A": self.ped_signal("A"), "B": self.ped_signal("B")},
@@ -209,11 +324,20 @@ class Controller:
             "w_c": self.vars["w_c"],
             "p_t": r2(self.vars["p_t"]),
             "queue": {"A": self.queue["A"], "B": self.queue["B"]},
+            "ped_count": self.ped_count.copy(),
+            "p_c": self.ped_count[self.green],
+            "radar_passed": {k: lane["passed"] for k, lane in self.lanes.items()},
+            "sensors_online": self.sensor_time is not None,
             "uptime": r2(t),
         }
 
     def sync(self, body):
+        sensors = (body or {}).get("sensors")
+        if isinstance(sensors, dict):
+            self.read_sensors(sensors)
         for e in (body or {}).get("events", []):
+            if isinstance(sensors, dict) and e.get("type") in ("arrive", "depart"):
+                continue
             self.handle_event(e)
         self.update()  # event-driven recalculation
         return self.state()

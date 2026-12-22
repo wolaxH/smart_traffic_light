@@ -18,7 +18,7 @@ export class PicoClient {
     this.listeners = [];
   }
 
-  get online() { return performance.now() - this.lastOk < OFFLINE_AFTER_MS; }
+  get online() { return this.state !== null && performance.now() - this.lastOk < OFFLINE_AFTER_MS; }
 
   onState(fn) { this.listeners.push(fn); }
 
@@ -41,10 +41,14 @@ export class PicoClient {
       const r = await fetch('/api/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ events }),
+        body: JSON.stringify({ events, sensors: this.sensorFrame?.(),
+          pcm: this.audioFrame?.(), police: this.policeReport?.() }),
       });
       const json = await r.json();
-      if (!r.ok) throw new Error(json.error || `HTTP ${r.status}`);
+      if (!r.ok) {
+        if (r.status === 503) this.state = null;
+        throw new Error(json.error || `HTTP ${r.status}`);
+      }
       this.state = json;
       this.lastOk = performance.now();
       this.rtt = this.lastOk - t0;
@@ -69,6 +73,16 @@ export class PicoClient {
 
   async getTarget() {
     return (await (await fetch('/local/target')).json()).target;
+  }
+
+  async transport(mode) {
+    const r = await fetch('/api/transport', mode ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
+    } : {});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'USB bridge unavailable');
+    return data;
   }
 
   async setTarget(target) {

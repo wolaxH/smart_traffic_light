@@ -51,11 +51,12 @@
    "K_WC": 1.5,
    "K_WT": 0.4,
    "K_PT": 0.6,
+   "K_PC": 0.5,
    "FLOW_WINDOW": 30.0,
    "UPDATE_HZ": 10.0,
    "CLEAR_QUEUE": 1.0
   },
-  "controller_sha256": "05e17e926242d98fccf1a6b15aeacdae8d9bb44f77098adfe7256b96257f7ab8"
+  "controller_sha256": "53ea91c48d46de3202eb8b46f2b1597b83d845c26f15e4cd14cc555ff3a88863"
  },
  "scenarios": [
   {

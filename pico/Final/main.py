@@ -1,4 +1,4 @@
-# HTTP API for the traffic signal controller.
+# HTTP and USB serial interfaces for the traffic signal controller.
 # Runs unchanged on:
 #   - the Pico 2 W (MicroPython): connects to WiFi, serves on port 80,
 #     drives LEDs / reads the button if pins are set in config.py
@@ -12,6 +12,9 @@
 #   POST /api/config          {"K_WC": 2, ...} -> update parameters
 
 import sys
+import _thread
+import time
+from siren import Detector, Microphone
 import json
 
 try:
@@ -63,10 +66,130 @@ class Hardware:
 
 hw = Hardware()
 ctrl = Controller(on_change=hw.show)
+lock = _thread.allocate_lock()
+detector = Detector("pcm")
+
+
+def snapshot(body=None, reset=False):
+    if reset:
+        detector.reset()
+    elif body:
+        if detector.source == "pcm" and "police" in body:
+            police = body["police"]
+            vehicle = police.get("id") if isinstance(police, dict) else None
+            if vehicle != detector.vehicle:
+                detector.reset()
+                detector.vehicle = vehicle
+        detector.receive(body.get("pcm"))
+    with lock:
+        if reset:
+            ctrl.reset()
+        if body and "police" in body:
+            ctrl.police_report(detector.report(body["police"]), detector.state()["detected"])
+        state = ctrl.sync(body) if body is not None else ctrl.state()
+    state["siren"] = detector.state()
+    return state
+
+
+def parameters(body=None):
+    with lock:
+        if body is not None:
+            ctrl.set_params(body)
+        return ctrl.params.copy()
+
+
+def control_core():
+    while True:
+        with lock:
+            if hw.button_pressed():
+                ctrl.ped_press(config.BUTTON_ROAD)
+            ctrl.update()
+            delay = 1 / ctrl.params["UPDATE_HZ"]
+        time.sleep(delay)
+
+
+async def listen(mic):
+    while True:
+        if mic:
+            mic.poll(detector)
+        await asyncio.sleep_ms(5 if mic else 100)
+
+
+def dispatch(route, body):
+    if route == "GET /api/state":
+        return 200, snapshot()
+    if route == "POST /api/sync":
+        return 200, snapshot(body)
+    if route == "POST /api/reset":
+        return 200, snapshot(reset=True)
+    if route == "GET /api/config":
+        return 200, parameters()
+    if route == "POST /api/config":
+        return 200, parameters(body)
+    return 404, {"error": "unknown endpoint"}
+
+
+def handoff():
+    # A newly selected controller must not inherit stale queues or show an
+    # immediate conflicting green. The normal all-red timer runs on Core 1.
+    detector.reset()
+    with lock:
+        ctrl.reset(clearance=True)
+
+
+def usb_reply(line):
+    packet = json.loads(line)
+    seq, route, body = packet
+    if route == "hello":
+        code, result = 200, {"device": "smart-traffic-v1"}
+    elif route == "handoff":
+        handoff()
+        code, result = 200, {"ready": True}
+    else:
+        code, result = dispatch(route, body)
+    return json.dumps([seq, code, result])
+
+
+async def usb_loop(mic):
+    import select
+    poll = select.poll()
+    poll.register(sys.stdin, select.POLLIN)
+    buf = bytearray()
+    overflow = False
+    last = time.ticks_add(time.ticks_ms(), -1000)
+    while True:
+        if mic:
+            mic.poll(detector)
+        if time.ticks_diff(time.ticks_ms(), last) >= 500:
+            print("SMART-TRAFFIC-USB/1")
+            last = time.ticks_ms()
+        # Bounded, nonblocking reads leave time for audio and device polling.
+        for _ in range(512):
+            if not poll.poll(0):
+                break
+            ch = sys.stdin.read(1)
+            if not ch:
+                break
+            if ch == "\n":
+                if buf and not overflow:
+                    try:
+                        print(usb_reply(buf.decode()))
+                        last = time.ticks_ms()
+                    except Exception:
+                        print("Invalid USB request")
+                buf = bytearray()
+                overflow = False
+            elif len(buf) < 8192:
+                buf.append(ord(ch))
+            else:
+                overflow = True
+        await asyncio.sleep_ms(1)
 
 
 # ----------------------------------------------------------------- HTTP server
-REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 404: "Not Found"}
+REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 404: "Not Found",
+           503: "Service Unavailable"}
+bridge = None
 
 
 async def respond(writer, code, obj=None):
@@ -121,19 +244,14 @@ async def handle_client(reader, writer):
             return
 
         route = method + " " + path
-        if route == "GET /api/state":
-            await respond(writer, 200, ctrl.state())
-        elif route == "POST /api/sync":
-            await respond(writer, 200, ctrl.sync(body))
-        elif route == "POST /api/reset":
-            ctrl.reset()
-            await respond(writer, 200, ctrl.state())
-        elif route == "GET /api/config":
-            await respond(writer, 200, ctrl.params)
-        elif route == "POST /api/config":
-            await respond(writer, 200, ctrl.set_params(body))
+        if not isinstance(body, dict):
+            await respond(writer, 400, {"error": "expected JSON object"})
+            return
+        if bridge:
+            code, result = await bridge.request(route, body)
         else:
-            await respond(writer, 404, {"error": "unknown endpoint"})
+            code, result = dispatch(route, body)
+        await respond(writer, code, result)
     except Exception as e:  # never let one bad request kill the server
         print("request error:", e)
     finally:
@@ -168,6 +286,9 @@ def connect_wifi():
 
 async def control_loop():
     while True:
+        if bridge and not bridge.local_active:
+            await asyncio.sleep(0.1)
+            continue
         if hw.button_pressed():
             ctrl.ped_press(config.BUTTON_ROAD)
         ctrl.update()  # fixed-frequency recalculation
@@ -175,16 +296,41 @@ async def control_loop():
 
 
 async def main():
-    if ON_PICO:
-        connect_wifi()
-        port = config.PICO_PORT
-    else:
+    global bridge
+    if not ON_PICO:
+        import os
+        folder = os.path.dirname(os.path.abspath(__file__))
+        sys.path.insert(0, os.path.dirname(folder))
+        sys.path.insert(0, os.path.join(folder, "..", "..", ".usb-libs"))
+        from usb_host import UsbBridge
+        bridge = UsbBridge(dispatch, handoff)
         port = config.LAPTOP_PORT
         if "--port" in sys.argv:
             port = int(sys.argv[sys.argv.index("--port") + 1])
-    await asyncio.start_server(handle_client, "0.0.0.0", port)
-    print("Signal controller API on port %d (%s)" % (port, sys.implementation.name))
-    await control_loop()
+        server = await asyncio.start_server(handle_client, "127.0.0.1", port)
+        print("Signal controller API on port %d (auto USB)" % port)
+        asyncio.create_task(bridge.watch())
+        await control_loop()
+        return
+
+    if config.TRANSPORT == "wifi":
+        connect_wifi()
+        server = await asyncio.start_server(handle_client, "0.0.0.0", config.PICO_PORT)
+    elif config.TRANSPORT != "usb":
+        raise ValueError("TRANSPORT must be usb or wifi")
+    mic = None
+    if config.SIREN_MIC:
+        import os
+        if "RP2350" not in os.uname().machine.upper():
+            raise RuntimeError("ADC DMA requires a Pico 2 W (RP2350)")
+        mic = Microphone()
+        detector.source = "adc"
+    _thread.start_new_thread(control_core, ())
+    if config.TRANSPORT == "usb":
+        await usb_loop(mic)
+    else:
+        await listen(mic)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

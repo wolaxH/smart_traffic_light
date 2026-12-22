@@ -16,8 +16,21 @@
 </head>
 <body>
   <div id="scene"></div>
+  <div id="mic-marker">
+    <svg viewBox="-90 -90 180 180" width="180" height="180" aria-hidden="true">
+      <polygon fill="#122e4314" stroke="#e2f3ffbc" stroke-width="1.5" stroke-dasharray="4 4"/>
+    </svg>
+    <span>M1</span><span>M2</span><span>M3</span>
+  </div>
 
   <div id="banner" class="hidden"></div>
+  <div id="device-key">
+    <button id="toggle-devices" aria-pressed="true">Hide sensors</button>
+    <div><i></i>mmWave radar · 46 m field of view</div>
+    <div><i></i>Click a ToF label to add a pedestrian</div>
+    <div><i></i>Sensor active</div>
+    <label><input type="checkbox" id="show-tracks" checked> Show vehicle IDs and speeds</label>
+  </div>
 
   <div id="hud">
     <div class="hud-row"><span class="tag">A</span> N–S <span class="lamp" id="hud-A"></span></div>
@@ -32,15 +45,56 @@
       <h2>Controller</h2>
       <div class="row">
         <span id="conn" class="pill off">offline</span>
+        <strong id="processor">Checking controller</strong>
         <span id="rtt" class="muted"></span>
       </div>
       <div class="row">
-        <input id="target" placeholder="local or Pico IP, e.g. 192.168.1.50" spellcheck="false">
+        <select id="mode" aria-label="Controller connection">
+          <option value="auto">Auto · USB first</option>
+          <option value="usb">Pico USB only</option>
+          <option value="local">Local simulation only</option>
+          <option value="wifi">Pico Wi-Fi</option>
+        </select>
         <button id="target-set">Connect</button>
       </div>
-      <div class="muted small" id="target-now"></div>
+      <input id="target" hidden aria-label="Pico Wi-Fi address" placeholder="Pico IP, e.g. 192.168.1.50" spellcheck="false">
+      <div class="muted small" id="target-now" role="status"></div>
     </section>
 
+    <section>
+      <div class="row"><strong>Police car</strong><span id="siren-status" aria-live="polite">Connecting…</span></div>
+      <div class="muted small" id="siren-source"></div>
+      <button id="police" class="wide">Dispatch from a random approach</button>
+      <div id="localization"></div>
+      <div id="mic-readings">
+        <div class="row"><strong id="arrival">Waiting for siren</strong><button id="freeze" disabled>Freeze traces</button></div>
+        <div class="mic-grid">
+          <div id="mic-values">
+            <span>M1 <b></b></span><span>M2 <b></b></span><span>M3 <b></b></span>
+          </div>
+          <canvas id="mic-traces" width="320" height="216" aria-label="Three waveforms on a shared time axis. Dots mark the same peak."></canvas>
+          <div id="mic-times"><b></b><b></b><b></b></div>
+        </div>
+        <div id="trace-mode" class="muted small"></div>
+      </div>
+      <div class="muted small" id="mic-caption">Array enlarged for visibility · 14 cm spacing<br>M1 North · M2 Southwest · M3 Southeast</div>
+      <div class="muted small" id="accuracy"></div>
+      <div id="priority" role="status">Adaptive control</div>
+      <div class="muted small">Once the siren and direction are confirmed, priority lasts until the car clears the intersection, even if you stop the siren.</div>
+    </section>
+
+    <section id="traffic-sensing">
+      <div class="row"><strong>Traffic sensors</strong><span class="muted small" id="sensor-link">Waiting for data</span></div>
+      <table>
+        <thead><tr><th>Approach</th><th>Tracked</th><th>Passed</th><th>ToF cells</th></tr></thead>
+        <tbody id="detector-rows"></tbody>
+      </table>
+      <table>
+        <thead><tr><th>Waiting</th><th>Actual</th><th>Pico estimate</th><th>Difference</th></tr></thead>
+        <tbody id="compare-rows"></tbody>
+      </table>
+      <div class="muted small">Radar tracks approaching vehicles. Passed counts crossings since reset. ToF cells count after 0.5 seconds of occupancy.</div>
+    </section>
     <section>
       <h2>Switching time</h2>
       <div class="bar">
@@ -87,19 +141,13 @@
         <button data-preset="rushA">Rush N–S</button>
         <button data-preset="rushB">Rush E–W</button>
       </div>
-      <div class="grid2 small">
-        <div><b>Sim waiting A</b><span id="q-simA">0</span></div>
-        <div><b>Pico queue A</b><span id="q-picoA">–</span></div>
-        <div><b>Sim waiting B</b><span id="q-simB">0</span></div>
-        <div><b>Pico queue B</b><span id="q-picoB">–</span></div>
-      </div>
       <button id="reset" class="wide">Reset simulation + controller</button>
     </section>
 
     <section>
       <details id="tuning">
         <summary>Tuning parameters (F)</summary>
-        <p class="muted small">T_sw = T_DEFAULT + K_F·f − K_WC·w_c − K_WT·w_t − K_PT·p_t, clamped to [T_KEEP_MIN, T_KEEP_MAX]</p>
+        <p class="muted small">T_sw = T_DEFAULT + K_F·f − K_WC·w_c − K_WT·w_t − K_PT·p_t − K_PC·p_c, clamped to [T_KEEP_MIN, T_KEEP_MAX]</p>
         <div id="params" class="params"></div>
         <button id="params-apply" class="wide">Apply</button>
       </details>
